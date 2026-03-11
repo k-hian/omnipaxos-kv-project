@@ -4,7 +4,12 @@ use log::*;
 use omnipaxos_kv::common::{kv::*, messages::*};
 use rand::Rng;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::time::interval;
+
+use axum::{extract::State, routing::get, routing::post, Json, Router};
+use serde::Deserialize;
+use std::net::SocketAddr;
 
 const NETWORK_BATCH_SIZE: usize = 100;
 
@@ -16,10 +21,107 @@ pub struct Client {
     active_server: NodeId,
     final_request_count: Option<usize>,
     next_request_id: usize,
+    shim_rx: mpsc::Receiver<ShimCommand>,
+    shutdown: bool,
+}
+
+#[derive(Debug)]
+pub enum ShimCommand {
+    Put { key: String, value: String },
+    Get { key: String },
+    End,
+}
+
+#[derive(Clone)]
+struct ShimState {
+    tx: mpsc::Sender<ShimCommand>,
+}
+
+#[derive(Deserialize)]
+struct PutRequest {
+    key: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+struct GetRequest {
+    key: String,
+}
+
+async fn run_http_shim(addr: String, tx: mpsc::Sender<ShimCommand>) {
+    let state = ShimState { tx };
+
+    let app = Router::new()
+        .route("/put", post(put_handler))
+        .route("/get", post(get_handler))
+        .route("/end", get(end_handler))
+        .with_state(state);
+
+    let socket_addr: SocketAddr = addr.parse().expect("Invalid shim address");
+    let listener = tokio::net::TcpListener::bind(socket_addr)
+        .await
+        .expect("Failed to bind shim address");
+
+    info!("Starting client HTTP shim on {}", socket_addr);
+
+    if let Err(e) = axum::serve(listener, app).await {
+        error!("HTTP shim server error: {}", e);
+    }
+}
+
+async fn put_handler(
+    State(state): State<ShimState>,
+    Json(payload): Json<PutRequest>,
+) -> Json<serde_json::Value> {
+    if let Err(e) = state
+        .tx
+        .send(ShimCommand::Put {
+            key: payload.key,
+            value: payload.value,
+        })
+        .await
+    {
+        error!("Failed to send PUT command to client: {}", e);
+        return Json(serde_json::json!({ "status": "error", "reason": "client channel closed" }));
+    }
+
+    Json(serde_json::json!({ "status": "submitted" }))
+}
+
+async fn get_handler(
+    State(state): State<ShimState>,
+    Json(payload): Json<GetRequest>,
+) -> Json<serde_json::Value> {
+    if let Err(e) = state
+        .tx
+        .send(ShimCommand::Get { key: payload.key })
+        .await
+    {
+        error!("Failed to send GET command to client: {}", e);
+        return Json(serde_json::json!({ "status": "error", "reason": "client channel closed" }));
+    }
+
+    Json(serde_json::json!({ "status": "submitted" }))
+}
+
+async fn end_handler(State(state): State<ShimState>) -> Json<serde_json::Value> {
+    if let Err(e) = state.tx.send(ShimCommand::End).await {
+        error!("Failed to send END command to client: {}", e);
+        return Json(serde_json::json!({ "status": "error", "reason": "client channel closed" }));
+    }
+
+    Json(serde_json::json!({ "status": "shutting_down" }))
 }
 
 impl Client {
     pub async fn new(config: ClientConfig) -> Self {
+        let (shim_tx, shim_rx) = mpsc::channel(100);
+
+        // Start the HTTP shim in the background using the port
+        // configured for this client (e.g., 127.0.0.1:8011 or 127.0.0.1:8012).
+        let shim_addr = config.shim_address.clone();
+        tokio::spawn(run_http_shim(shim_addr, shim_tx));
+
         let network = Network::new(
             vec![(config.server_id, config.server_address.clone())],
             NETWORK_BATCH_SIZE,
@@ -33,6 +135,8 @@ impl Client {
             config,
             final_request_count: None,
             next_request_id: 0,
+            shim_rx,
+            shutdown: false,
         }
     }
 
@@ -46,53 +150,25 @@ impl Client {
             _ => panic!("Error waiting for start signal"),
         }
 
-        // Early end
-        let intervals = self.config.requests.clone();
-        if intervals.is_empty() {
-            self.save_results().expect("Failed to save results");
-            return;
-        }
-
-        // Initialize intervals
-        let mut rng = rand::thread_rng();
-        let mut intervals = intervals.iter();
-        let first_interval = intervals.next().unwrap();
-        let mut read_ratio = first_interval.get_read_ratio();
-        let mut request_interval = interval(first_interval.get_request_delay());
-        let mut next_interval = interval(first_interval.get_interval_duration());
-        let _ = next_interval.tick().await;
-
         // Main event loop
-        info!("{}: Starting requests", self.id);
+        info!("{}: Starting event loop (shim + server messages)", self.id);
         loop {
             tokio::select! {
                 biased;
                 Some(msg) = self.network.server_messages.recv() => {
                     self.handle_server_message(msg);
-                    if self.run_finished() {
-                        break;
-                    }
                 }
-                _ = request_interval.tick(), if self.final_request_count.is_none() => {
-                    let is_write = rng.gen::<f64>() > read_ratio;
-                    self.send_request(is_write).await;
-                },
-                _ = next_interval.tick() => {
-                    match intervals.next() {
-                        Some(new_interval) => {
-                            read_ratio = new_interval.read_ratio;
-                            next_interval = interval(new_interval.get_interval_duration());
-                            next_interval.tick().await;
-                            request_interval = interval(new_interval.get_request_delay());
-                        },
-                        None => {
-                            self.final_request_count = Some(self.client_data.request_count());
-                            if self.run_finished() {
-                                break;
-                            }
-                        },
-                    }
-                },
+                Some(cmd) = self.shim_rx.recv() => {
+                    self.handle_shim_command(cmd).await;
+                }
+                else => {
+                    break;
+                }
+            }
+
+            if self.shutdown {
+                info!("{}: Shutdown requested, leaving event loop", self.id);
+                break;
             }
         }
 
@@ -116,12 +192,7 @@ impl Client {
         }
     }
 
-    async fn send_request(&mut self, is_write: bool) {
-        let key = self.next_request_id.to_string();
-        let cmd = match is_write {
-            true => KVCommand::Put(key.clone(), key),
-            false => KVCommand::Get(key),
-        };
+    async fn send_request(&mut self, cmd: KVCommand, is_write: bool) {
         let request = ClientMessage::Append(self.next_request_id, cmd);
         debug!("Sending {request:?}");
         self.network.send(self.active_server, request).await;
@@ -136,6 +207,23 @@ impl Client {
             }
         }
         return false;
+    }
+
+    async fn handle_shim_command(&mut self, cmd: ShimCommand) {
+        match cmd {
+            ShimCommand::Put { key, value } => {
+                let kv_cmd = KVCommand::Put(key, value);
+                self.send_request(kv_cmd, true).await;
+            }
+            ShimCommand::Get { key } => {
+                let kv_cmd = KVCommand::Get(key);
+                self.send_request(kv_cmd, false).await;
+            }
+            ShimCommand::End => {
+                info!("{}: Received END command from shim", self.id);
+                self.shutdown = true;
+            }
+        }
     }
 
     // Wait until the scheduled start time to synchronize client starts.

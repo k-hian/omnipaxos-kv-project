@@ -11,3 +11,20 @@ The `build_scripts` directory contains various utilities for configuring and run
  - `run-local-cluster.sh` runs a 3 server cluster in separate local processes.
  - `docker-compose.yml` docker compose for a 3 server cluster.
  - See `benchmarks/README.md` for benchmarking scripts 
+
+To interact with the client, send HTTP requests to `127.0.0.1:8011` and `127.0.0.1:8012` for client 1 and 2 respectively:
+```
+# Put value by key:
+curl -X POST 127.0.0.1:8011/put \
+  -H "Content-Type: application/json" \
+  -d '{"key":"x","value":"-3"}'
+
+# Get value by key:
+curl -X POST 127.0.0.1:8011/get \
+  -H "Content-Type: application/json" \
+  -d '{"key":"x"}'
+
+# Shutdown client safely and save the results:   
+curl -X GET 127.0.0.1:8011/end
+
+```
