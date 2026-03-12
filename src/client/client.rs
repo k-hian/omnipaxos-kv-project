@@ -3,8 +3,10 @@ use chrono::Utc;
 use log::*;
 use omnipaxos_kv::common::{kv::*, messages::*};
 use rand::Rng;
+use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio::time::interval;
 
 use axum::{extract::State, routing::get, routing::post, Json, Router};
@@ -23,13 +25,25 @@ pub struct Client {
     next_request_id: usize,
     shim_rx: mpsc::Receiver<ShimCommand>,
     shutdown: bool,
+    pending_writes: HashMap<CommandId, oneshot::Sender<()>>,
+    pending_reads: HashMap<CommandId, oneshot::Sender<Option<String>>>,
+    end_ack: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Debug)]
 pub enum ShimCommand {
-    Put { key: String, value: String },
-    Get { key: String },
-    End,
+    Put {
+        key: String,
+        value: String,
+        resp: oneshot::Sender<Result<(), String>>,
+    },
+    Get {
+        key: String,
+        resp: oneshot::Sender<Result<Option<String>, String>>,
+    },
+    End {
+        resp: oneshot::Sender<()>,
+    },
 }
 
 #[derive(Clone)]
@@ -73,11 +87,13 @@ async fn put_handler(
     State(state): State<ShimState>,
     Json(payload): Json<PutRequest>,
 ) -> Json<serde_json::Value> {
+    let (resp_tx, resp_rx) = oneshot::channel();
     if let Err(e) = state
         .tx
         .send(ShimCommand::Put {
             key: payload.key,
             value: payload.value,
+            resp: resp_tx,
         })
         .await
     {
@@ -85,32 +101,51 @@ async fn put_handler(
         return Json(serde_json::json!({ "status": "error", "reason": "client channel closed" }));
     }
 
-    Json(serde_json::json!({ "status": "submitted" }))
+    match tokio::time::timeout(Duration::from_secs(5), resp_rx).await {
+        Ok(Ok(Ok(()))) => Json(serde_json::json!({ "status": "ok" })),
+        Ok(Ok(Err(reason))) => Json(serde_json::json!({ "status": "error", "reason": reason })),
+        Ok(Err(_)) => Json(serde_json::json!({ "status": "error", "reason": "client dropped response" })),
+        Err(_) => Json(serde_json::json!({ "status": "timeout" })),
+    }
 }
 
 async fn get_handler(
     State(state): State<ShimState>,
     Json(payload): Json<GetRequest>,
 ) -> Json<serde_json::Value> {
+    let (resp_tx, resp_rx) = oneshot::channel();
     if let Err(e) = state
         .tx
-        .send(ShimCommand::Get { key: payload.key })
+        .send(ShimCommand::Get {
+            key: payload.key,
+            resp: resp_tx,
+        })
         .await
     {
         error!("Failed to send GET command to client: {}", e);
         return Json(serde_json::json!({ "status": "error", "reason": "client channel closed" }));
     }
 
-    Json(serde_json::json!({ "status": "submitted" }))
+    match tokio::time::timeout(Duration::from_secs(5), resp_rx).await {
+        Ok(Ok(Ok(value))) => Json(serde_json::json!({ "status": "ok", "value": value })),
+        Ok(Ok(Err(reason))) => Json(serde_json::json!({ "status": "error", "reason": reason })),
+        Ok(Err(_)) => Json(serde_json::json!({ "status": "error", "reason": "client dropped response" })),
+        Err(_) => Json(serde_json::json!({ "status": "timeout" })),
+    }
 }
 
 async fn end_handler(State(state): State<ShimState>) -> Json<serde_json::Value> {
-    if let Err(e) = state.tx.send(ShimCommand::End).await {
+    let (resp_tx, resp_rx) = oneshot::channel();
+    if let Err(e) = state.tx.send(ShimCommand::End { resp: resp_tx }).await {
         error!("Failed to send END command to client: {}", e);
         return Json(serde_json::json!({ "status": "error", "reason": "client channel closed" }));
     }
 
-    Json(serde_json::json!({ "status": "shutting_down" }))
+    match tokio::time::timeout(Duration::from_secs(10), resp_rx).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "status": "ended" })),
+        Ok(Err(_)) => Json(serde_json::json!({ "status": "error", "reason": "client dropped end ack" })),
+        Err(_) => Json(serde_json::json!({ "status": "timeout" })),
+    }
 }
 
 impl Client {
@@ -137,6 +172,9 @@ impl Client {
             next_request_id: 0,
             shim_rx,
             shutdown: false,
+            pending_writes: HashMap::new(),
+            pending_reads: HashMap::new(),
+            end_ack: None,
         }
     }
 
@@ -179,15 +217,26 @@ impl Client {
         );
         self.network.shutdown();
         self.save_results().expect("Failed to save results");
+        if let Some(tx) = self.end_ack.take() {
+            let _ = tx.send(());
+        }
     }
 
     fn handle_server_message(&mut self, msg: ServerMessage) {
         debug!("Recieved {msg:?}");
         match msg {
             ServerMessage::StartSignal(_) => (),
-            server_response => {
-                let cmd_id = server_response.command_id();
+            ServerMessage::Write(cmd_id) => {
                 self.client_data.new_response(cmd_id);
+                if let Some(tx) = self.pending_writes.remove(&cmd_id) {
+                    let _ = tx.send(());
+                }
+            }
+            ServerMessage::Read(cmd_id, value) => {
+                self.client_data.new_response(cmd_id);
+                if let Some(tx) = self.pending_reads.remove(&cmd_id) {
+                    let _ = tx.send(value);
+                }
             }
         }
     }
@@ -211,16 +260,42 @@ impl Client {
 
     async fn handle_shim_command(&mut self, cmd: ShimCommand) {
         match cmd {
-            ShimCommand::Put { key, value } => {
+            ShimCommand::Put { key, value, resp } => {
+                let cmd_id = self.next_request_id;
                 let kv_cmd = KVCommand::Put(key, value);
+                self.pending_writes.insert(cmd_id, {
+                    // Translate completion into HTTP response
+                    let (tx, rx) = oneshot::channel::<()>();
+                    tokio::spawn(async move {
+                        let res = match rx.await {
+                            Ok(()) => Ok(()),
+                            Err(_) => Err("write response channel closed".to_string()),
+                        };
+                        let _ = resp.send(res);
+                    });
+                    tx
+                });
                 self.send_request(kv_cmd, true).await;
             }
-            ShimCommand::Get { key } => {
+            ShimCommand::Get { key, resp } => {
+                let cmd_id = self.next_request_id;
                 let kv_cmd = KVCommand::Get(key);
+                self.pending_reads.insert(cmd_id, {
+                    let (tx, rx) = oneshot::channel::<Option<String>>();
+                    tokio::spawn(async move {
+                        let res = match rx.await {
+                            Ok(v) => Ok(v),
+                            Err(_) => Err("read response channel closed".to_string()),
+                        };
+                        let _ = resp.send(res);
+                    });
+                    tx
+                });
                 self.send_request(kv_cmd, false).await;
             }
-            ShimCommand::End => {
+            ShimCommand::End { resp } => {
                 info!("{}: Received END command from shim", self.id);
+                self.end_ack = Some(resp);
                 self.shutdown = true;
             }
         }

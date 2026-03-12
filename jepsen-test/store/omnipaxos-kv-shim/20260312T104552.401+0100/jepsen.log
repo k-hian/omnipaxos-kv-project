@@ -1,0 +1,105 @@
+2026-03-12 10:45:52,486{GMT}	INFO	[jepsen test runner] jepsen.core: Test version 73a1c7002d2f68bdf188c9cd3d7314e09e8f7f1c (plus uncommitted changes)
+2026-03-12 10:45:52,518{GMT}	INFO	[jepsen test runner] jepsen.core: Running test:
+{:remote
+ #jepsen.control.retry.Remote{:remote #jepsen.control.scp.Remote{:cmd-remote #jepsen.control.sshj.SSHJRemote{:concurrency-limit 6,
+                                                                                                             :conn-spec nil,
+                                                                                                             :client nil,
+                                                                                                             :semaphore nil},
+                                                                 :conn-spec nil},
+                              :conn nil}
+ :concurrency 1
+ :db
+ #object[omnipaxos_kv.core$make_test$reify__3336
+         "0x57e9cd2"
+         "omnipaxos_kv.core$make_test$reify__3336@57e9cd2"]
+ :name "omnipaxos-kv-shim"
+ :start-time
+ #object[org.joda.time.DateTime "0x557abb68" "2026-03-12T10:45:52.401+01:00"]
+ :net
+ #object[jepsen.net$reify__12810
+         "0x1cb4cad0"
+         "jepsen.net$reify__12810@1cb4cad0"]
+ :client #omnipaxos_kv.core.ShimClient{:timeout-ms 2000}
+ :barrier
+ #object[java.util.concurrent.CyclicBarrier
+         "0x3152d449"
+         "java.util.concurrent.CyclicBarrier@3152d449"]
+ :checker
+ #object[jepsen.checker$compose$reify__10632
+         "0x2f95ce11"
+         "jepsen.checker$compose$reify__10632@2f95ce11"]
+ :nemesis #unprintable "jepsen.nemesis$reify__12913@2f349170"
+ :nodes ["127.0.0.1"]
+ :generator
+ #object[jepsen.util.Forgettable
+         "0x68fb6c1e"
+         (jepsen.generator.TimeLimit
+          {:limit 30000000000,
+           :cutoff nil,
+           :gen ({:f :write, :value ["y" "681586"]}
+                 {:f :write, :value ["y" "124230"]}
+                 {:f :read, :value "k1"}
+                 {:f :read, :value "z"}
+                 {:f :read, :value "k2"}
+                 {:f :read, :value "k2"}
+                 {:f :read, :value "y"}
+                 {:f :write, :value ["x" "915683"]}
+                 ...)})]
+ :os
+ #object[jepsen.os.debian.Debian
+         "0x13482361"
+         "jepsen.os.debian.Debian@13482361"]}
+
+2026-03-12 10:45:56,963{GMT}	WARN	[jepsen test runner] jepsen.core: Test crashed!
+clojure.lang.ExceptionInfo: throw+: {:private-key-path nil, :password "root", :username "root", :type :jepsen.control/session-error, :port 22, :strict-host-key-checking :yes, :host "127.0.0.1", :dummy nil, :message "Error opening SSH session. Verify username, password, and node hostnames are correct."}
+	at slingshot.support$stack_trace.invoke(support.clj:201)
+	at jepsen.control.sshj.SSHJRemote.connect(sshj.clj:142)
+	at jepsen.control.core$fn__5434$G__5403__5437.invoke(core.clj:9)
+	at jepsen.control.core$fn__5434$G__5402__5441.invoke(core.clj:9)
+	at clojure.core$update.invokeStatic(core.clj:6234)
+	at clojure.core$update.invoke(core.clj:6224)
+	at jepsen.control.scp.Remote.connect(scp.clj:87)
+	at jepsen.control.retry.Remote$open__5580.invoke(retry.clj:41)
+	at jepsen.reconnect$open_BANG_$fn__5543.invoke(reconnect.clj:61)
+	at jepsen.reconnect$open_BANG_.invokeStatic(reconnect.clj:59)
+	at jepsen.reconnect$open_BANG_.invoke(reconnect.clj:56)
+	at jepsen.control.retry.Remote.connect(retry.clj:40)
+	at jepsen.control$session.invokeStatic(control.clj:233)
+	at jepsen.control$session.invoke(control.clj:230)
+	at clojure.lang.AFn.applyToHelper(AFn.java:154)
+	at clojure.lang.AFn.applyTo(AFn.java:144)
+	at clojure.core$apply.invokeStatic(core.clj:667)
+	at clojure.core$with_bindings_STAR_.invokeStatic(core.clj:1990)
+	at clojure.core$with_bindings_STAR_.doInvoke(core.clj:1990)
+	at clojure.lang.RestFn.applyTo(RestFn.java:142)
+	at clojure.core$apply.invokeStatic(core.clj:671)
+	at clojure.core$bound_fn_STAR_$fn__5818.doInvoke(core.clj:2020)
+	at clojure.lang.RestFn.applyTo(RestFn.java:137)
+	at clojure.core$apply.invokeStatic(core.clj:667)
+	at clojure.core$apply.invoke(core.clj:662)
+	at jepsen.util$fcatch$wrapper__4606.doInvoke(util.clj:48)
+	at clojure.lang.RestFn.invoke(RestFn.java:408)
+	at dom_top.core$real_pmap_helper$build_thread__211$fn__212.invoke(core.clj:163)
+	at clojure.lang.AFn.applyToHelper(AFn.java:152)
+	at clojure.lang.AFn.applyTo(AFn.java:144)
+	at clojure.core$apply.invokeStatic(core.clj:667)
+	at clojure.core$with_bindings_STAR_.invokeStatic(core.clj:1990)
+	at clojure.core$with_bindings_STAR_.doInvoke(core.clj:1990)
+	at clojure.lang.RestFn.invoke(RestFn.java:425)
+	at clojure.lang.AFn.applyToHelper(AFn.java:156)
+	at clojure.lang.RestFn.applyTo(RestFn.java:132)
+	at clojure.core$apply.invokeStatic(core.clj:671)
+	at clojure.core$bound_fn_STAR_$fn__5818.doInvoke(core.clj:2020)
+	at clojure.lang.RestFn.invoke(RestFn.java:397)
+	at clojure.lang.AFn.run(AFn.java:22)
+	at java.base/java.lang.Thread.run(Thread.java:1575)
+Caused by: java.net.ConnectException: Connection refused
+	at java.base/sun.nio.ch.Net.connect0(Native Method)
+	at java.base/sun.nio.ch.Net.connect(Net.java:589)
+	at java.base/sun.nio.ch.Net.connect(Net.java:578)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:583)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:327)
+	at java.base/java.net.Socket.connect(Socket.java:760)
+	at net.schmizz.sshj.SocketClient.connect(SocketClient.java:69)
+	at jepsen.control.sshj.SSHJRemote.connect(sshj.clj:127)
+	... 39 common frames omitted
