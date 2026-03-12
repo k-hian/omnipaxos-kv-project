@@ -2,8 +2,8 @@ location = "local-1"
 server_id = 1 # the server to connect to
 server_address = "127.0.0.1:8001"
 shim_address = "127.0.0.1:8011"
-summary_filepath = "./logs/client-1.json"
-output_filepath = "./logs/client-1.csv"
+summary_filepath = "../logs/client-1.json"
+output_filepath = "../logs/client-1.csv"
 
 
 # Defining TOML vector of (duration_sec, requests_per_sec, read_ratio) which determines the behavior of the client requests
